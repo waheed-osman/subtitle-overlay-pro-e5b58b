@@ -1,0 +1,57 @@
+name: Build Windows
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS /utf-8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Ensure Windows platform files
+        shell: bash
+        run: |
+          if [ ! -f windows/CMakeLists.txt ]; then
+            HAD_WIDGET_TEST=0
+            if [ -f test/widget_test.dart ]; then HAD_WIDGET_TEST=1; fi
+            flutter create . --platforms=windows --project-name subtitle_overlay_pro --org com.example
+            if [ "$HAD_WIDGET_TEST" = "0" ]; then rm -f test/widget_test.dart; fi
+          else
+            echo "Keeping existing windows/ platform directory."
+          fi
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Pre-build Windows compatibility check
+        shell: bash
+        run: |
+          if grep -Eq '^\s{2}(sqflite|sqflite_android):' pubspec.yaml && ! grep -Eq '^\s{2}sqflite_common_ffi:' pubspec.yaml; then
+            echo "::warning::WINDOWS_COMPAT_WARN: pubspec.yaml uses sqflite without sqflite_common_ffi — Windows runtime DB calls may fail unless initialized via databaseFactoryFfi."
+          fi
+          if grep -Eq '^\s{2}(flutter_foreground_task|mobile_scanner|google_mlkit_|android_intent_plus|workmanager):' pubspec.yaml; then
+            echo "::warning::WINDOWS_COMPAT_WARN: pubspec.yaml contains Android/mobile-only plugin(s) that may fail to compile or run on Windows."
+          fi
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+        continue-on-error: true
+      - name: Build Windows release
+        run: flutter build windows --release
+      - name: Zip the app
+        shell: pwsh
+        run: |
+          $outDir = "build/windows/x64/runner/Release"
+          if (-not (Test-Path $outDir)) { $outDir = "build/windows/runner/Release" }
+          if (-not (Test-Path $outDir)) { throw "Windows Release directory not found." }
+          Compress-Archive -Path "$outDir/*" -DestinationPath app_windows.zip -Force
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: app_windows.zip
+          retention-days: 7
